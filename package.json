@@ -3,11 +3,15 @@
   "private": true,
   "version": "0.1.0",
   "type": "module",
+  "engines": {
+    "node": ">=22.13.0"
+  },
   "scripts": {
     "dev": "vite",
     "server": "node server/index.js",
     "dev:server": "node --watch server/index.js",
     "setup:shipping": "node server/setupMakeCommerceShipping.js",
+    "orders:review": "node server/reviewOrders.js",
     "test": "node --test tests/regression.test.mjs",
     "build": "vite build",
     "preview": "vite preview"

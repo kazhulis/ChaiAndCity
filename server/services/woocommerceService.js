@@ -34,7 +34,11 @@ async function request(path, options = {}) {
     headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
   });
   const body = await response.json().catch(() => null);
-  if (!response.ok) throw new Error(body?.message || `WooCommerce request failed with ${response.status}.`);
+  if (!response.ok) {
+    const error = new Error(`WooCommerce request failed with HTTP ${response.status}.`);
+    error.providerStatus = response.status;
+    throw error;
+  }
   return body;
 }
 
@@ -112,8 +116,44 @@ export class WooCommerceService {
     });
   }
 
-  async markPaid(orderId) {
-    return request(`/orders/${encodeURIComponent(orderId)}`, { method: 'PUT', body: JSON.stringify({ set_paid: true }) });
+  async syncMakeCommercePayment(order) {
+    const current = await this.getOrder(order.id);
+    if (!current?.status) throw new Error('WooCommerce order status is missing.');
+    if (current.transaction_id && current.transaction_id !== order.transactionId) {
+      throw new Error('WooCommerce order has a different transaction ID.');
+    }
+
+    const endpoint = `/orders/${encodeURIComponent(order.id)}`;
+    if (order.paymentStatus === 'paid') {
+      const isPaid = (value) => ['processing', 'completed'].includes(value?.status) &&
+        value.transaction_id === order.transactionId;
+      if (isPaid(current)) return current.status;
+      if (current.date_paid || !['pending', 'failed'].includes(current.status)) {
+        throw new Error('WooCommerce order needs payment reconciliation.');
+      }
+      const updated = await request(endpoint, {
+        method: 'PUT', body: JSON.stringify({ set_paid: true, transaction_id: order.transactionId }),
+      });
+      if (!isPaid(updated)) throw new Error('WooCommerce did not confirm the paid order.');
+      return updated.status;
+    }
+
+    const refundKey = 'chai_makecommerce_payment_status';
+    const isFullRefund = order.paymentStatus === 'refunded';
+    if (!isFullRefund && current.status === 'refunded') return current.status;
+    const hasRefundStatus = (value) => value?.meta_data?.some((entry) =>
+      entry.key === refundKey && entry.value === order.paymentStatus) && (!isFullRefund || value.status === 'refunded');
+    if (hasRefundStatus(current)) return current.status;
+    const existing = current.meta_data?.find((entry) => entry.key === refundKey);
+    const updated = await request(endpoint, {
+      method: 'PUT',
+      body: JSON.stringify({
+        ...(isFullRefund ? { status: 'refunded' } : {}),
+        meta_data: [{ ...((existing?.id !== undefined) ? { id: existing.id } : {}), key: refundKey, value: order.paymentStatus }],
+      }),
+    });
+    if (!updated?.status || !hasRefundStatus(updated)) throw new Error('WooCommerce did not confirm the refund status.');
+    return updated.status;
   }
 
   // Store address and sender e-mail as configured in WooCommerce (the same data the Swotzy plugin uses).

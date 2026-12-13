@@ -1,9 +1,30 @@
 import 'dotenv/config';
+import { isIP } from 'node:net';
+import { isAbsolute } from 'node:path';
 
 function required(name) {
   const value = process.env[name];
-  if (!value) throw new Error(`Missing required environment variable: ${name}`);
+  if (!value?.trim() || /^(?:(?:ck|cs)_)?replace_me$/i.test(value.trim())) {
+    throw new Error(`Missing required environment variable: ${name}`);
+  }
   return value;
+}
+
+function httpsUrl(name, value) {
+  const url = URL.canParse(value) ? new URL(value) : null;
+  if (!url || url.protocol !== 'https:' || url.username || url.password || url.search || url.hash) {
+    throw new Error(`${name} must be an HTTPS URL without credentials, a query or a fragment.`);
+  }
+  return url;
+}
+
+function publicHttpsUrl(name) {
+  const url = httpsUrl(name, required(name));
+  const host = url.hostname.replace(/\.$/, '');
+  if (isIP(host.replace(/^\[|\]$/g, '')) || !host.includes('.') || /\.(?:localhost|local|test|invalid|example)$/.test(host)) {
+    throw new Error(`${name} must use a public DNS hostname.`);
+  }
+  return url;
 }
 
 const shippingCountries = (process.env.SHIPPING_COUNTRIES || process.env.SHIPPING_COUNTRY || 'LV')
@@ -24,6 +45,7 @@ export const config = {
   port: Number(process.env.PORT || 3001),
   frontendUrl: process.env.FRONTEND_URL || 'http://localhost:5173',
   nodeEnv: process.env.NODE_ENV || 'development',
+  orderDataDir: process.env.ORDER_DATA_DIR,
   woocommerce: {
     enabled: process.env.WOOCOMMERCE_ENABLED === 'true',
     url: process.env.WOOCOMMERCE_URL,
@@ -89,13 +111,48 @@ export function assertProductionConfig() {
     required('MAKECOMMERCE_SECRET_KEY');
   }
   if (config.nodeEnv !== 'production') return;
-  if (config.woocommerce.enabled) {
-    required('WOOCOMMERCE_URL');
-    required('WOOCOMMERCE_CONSUMER_KEY');
-    required('WOOCOMMERCE_CONSUMER_SECRET');
+
+  const frontend = publicHttpsUrl('FRONTEND_URL');
+  if (frontend.pathname !== '/') throw new Error('FRONTEND_URL must be the storefront origin.');
+  config.frontendUrl = frontend.origin;
+  if (!isAbsolute(required('ORDER_DATA_DIR'))) {
+    throw new Error('ORDER_DATA_DIR must be an absolute path on persistent storage.');
   }
-  if (config.swotzy.enabled) {
-    required('SWOTZY_API_URL');
-    required('SWOTZY_API_TOKEN');
+  if (!config.woocommerce.enabled) throw new Error('Production checkout requires WOOCOMMERCE_ENABLED=true.');
+  httpsUrl('WOOCOMMERCE_URL', required('WOOCOMMERCE_URL'));
+  required('WOOCOMMERCE_CONSUMER_KEY');
+  required('WOOCOMMERCE_CONSUMER_SECRET');
+
+  if (config.makecommerce.enabled) {
+    if (process.env.MAKECOMMERCE_TEST !== 'false') {
+      throw new Error('Production checkout requires MAKECOMMERCE_TEST=false.');
+    }
+    publicHttpsUrl('PUBLIC_API_URL');
+    const api = httpsUrl('MAKECOMMERCE_API_URL', config.makecommerce.apiUrl);
+    if (/(^|\.)test\./.test(api.hostname)) throw new Error('MAKECOMMERCE_API_URL must use the live environment.');
+  } else {
+    required('WOOCOMMERCE_WEBHOOK_SECRET');
+  }
+
+  if (config.shippingProvider === 'swotzy') {
+    if (!config.swotzy.enabled) throw new Error('Swotzy shipping requires SWOTZY_ENABLED=true.');
+    httpsUrl('SWOTZY_API_URL', config.swotzy.apiUrl);
+    const token = required('SWOTZY_API_TOKEN');
+    if (!config.swotzy.apiUser.trim() && !/^[^:]+:.+$/.test(token)) {
+      throw new Error('Set SWOTZY_API_USER or provide a user:password value in SWOTZY_API_TOKEN.');
+    }
+    if (config.swotzy.currency !== 'EUR') throw new Error('Production checkout requires SWOTZY_CURRENCY=EUR.');
+  } else {
+    if (!config.makecommerce.enabled || !config.makecommerce.shippingEnabled) {
+      throw new Error('MakeCommerce shipping requires MAKECOMMERCE_ENABLED=true and MAKECOMMERCE_SHIPPING_ENABLED=true.');
+    }
+    const api = httpsUrl('MAKECOMMERCE_SHIPPING_API_URL', config.makecommerce.shippingApiUrl);
+    if (/(^|\.)test\./.test(api.hostname)) {
+      throw new Error('MAKECOMMERCE_SHIPPING_API_URL must use the live environment.');
+    }
+  }
+
+  if (!Number.isFinite(config.makecommerce.itemWeightGrams) || config.makecommerce.itemWeightGrams <= 0) {
+    throw new Error('ITEM_WEIGHT_GRAMS must be a positive number.');
   }
 }

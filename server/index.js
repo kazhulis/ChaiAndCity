@@ -3,15 +3,17 @@ import cors from 'cors';
 import express from 'express';
 import { assertProductionConfig, config } from './config.js';
 import { ValidationError } from './errors.js';
+import { acceptMakeCommercePayment, acceptWooCommerceOrder, createOrderProcessor } from './paymentWorkflow.js';
 import { rateLimit } from './rateLimit.js';
 import { MakeCommerceService, calculateTotal, verifyMac } from './services/makecommerceService.js';
 import { MakeCommerceShippingService, isShippingCountrySupported, isShippingEnabled, parseOptionId } from './services/makecommerceShippingService.js';
 import { SwotzyService } from './services/swotzyService.js';
 import { WooCommerceService } from './services/woocommerceService.js';
-import { getOrder, saveOrder, updateOrder } from './store.js';
-import { validateOrder } from './validation.js';
+import { getOrder, initializeStore, saveOrder, updateOrder } from './store.js';
+import { canonicalizeDelivery, validateOrder } from './validation.js';
 
 assertProductionConfig();
+initializeStore();
 const app = express();
 const woocommerce = new WooCommerceService();
 const swotzy = new SwotzyService();
@@ -20,7 +22,7 @@ app.set('trust proxy', 1);
 
 const allowedOrigins = [
   config.frontendUrl,
-  'http://localhost:5173',
+  ...(config.nodeEnv === 'production' ? [] : ['http://localhost:5173']),
 ];
 
 app.use(cors({
@@ -49,7 +51,7 @@ const useSwotzyShipping = config.shippingProvider === 'swotzy';
 
 // Never silently fall back to mock shipping or a different provider.
 async function createShipment(order) {
-  if (useSwotzyShipping) {
+  if ((order.shipmentProvider || config.shippingProvider) === 'swotzy') {
     if (!config.swotzy.enabled) throw new Error('Swotzy shipping is not enabled.');
     return swotzy.createShipment(order);
   }
@@ -57,32 +59,13 @@ async function createShipment(order) {
   return mcShipping.createShipment(order);
 }
 
-// Persist the claim before contacting a provider. A crashed/uncertain attempt must
-// be reconciled manually rather than risk purchasing a duplicate shipment.
-async function ensureShipment(orderId) {
-  const order = getOrder(orderId);
-  if (!order || order.paymentStatus !== 'paid' || order.shippingStatus !== 'not_created') return;
-  updateOrder(orderId, { shippingStatus: 'creating', shippingAttemptedAt: new Date().toISOString() });
-  try {
-    const shipment = await createShipment(order);
-    if (!shipment?.status || String(shipment.shipmentId || '').startsWith('mock-')) {
-      throw new Error('Shipping provider did not confirm shipment creation.');
-    }
-    updateOrder(orderId, {
-      shippingStatus: shipment.status,
-      shipmentId: shipment.shipmentId || null,
-      shipmentProvider: config.shippingProvider,
-      shipmentCreatedAt: new Date().toISOString(),
-      shipmentError: null,
-    });
-  } catch (error) {
-    updateOrder(orderId, {
-      shippingStatus: 'requires_review',
-      shipmentError: String(error?.message || error).slice(0, 500),
-    });
-    console.error(`Shipment for order ${orderId} requires manual reconciliation:`, error);
-    throw error;
-  }
+const processPendingOrders = createOrderProcessor({
+  wooCommerce: woocommerce, createShipment, shippingProvider: config.shippingProvider,
+});
+
+function loadPickupPoints(method, country) {
+  if (useSwotzyShipping) return swotzy.getParcelLockers(method, country);
+  return mcShipping.getPickupPoints(parseOptionId(method).carrier, country);
 }
 
 async function loadShippingOptions(itemCount = 1, country = config.makecommerce.country, method, parcelshopId) {
@@ -171,25 +154,28 @@ app.post('/api/payments/sessions', checkoutLimiter, async (request, response, ne
       request.body.delivery.method,
       request.body.delivery.location,
     );
-    const { shipping, total } = calculateTotal(request.body, shippingOptions, await woocommerce.getPrices());
+    const prices = Object.fromEntries(Object.entries(priceDetails).map(([id, details]) => [id, details.price]));
+    const { shipping, total } = calculateTotal(request.body, shippingOptions, prices);
     const selectedShippingOption = shippingOptions.find((option) => option.id === request.body.delivery.method);
+    const delivery = await canonicalizeDelivery(request.body.delivery, selectedShippingOption, loadPickupPoints);
     const orderRequest = {
-      ...request.body,
-      delivery: {
-        ...request.body.delivery,
-        cost: shipping,
-        ...(selectedShippingOption?.service ? { service: selectedShippingOption.service } : {}),
-      },
+      customer: Object.fromEntries(['firstName', 'lastName', 'email', 'phone'].map((field) =>
+        [field, request.body.customer[field].trim()])),
+      delivery: { ...delivery, cost: shipping },
+      items: request.body.items.map(({ productId, quantity }) => ({ productId, quantity })),
+      termsAccepted: true,
+      privacyAccepted: true,
       consentAcceptedAt,
     };
     const wooOrder = await woocommerce.createOrder(orderRequest);
-    if (config.woocommerce.enabled && (!Number.isFinite(Number(wooOrder.total)) ||
-        Math.round(Number(wooOrder.total) * 100) !== Math.round(total * 100))) {
-      console.error(`Order ${wooOrder.id}: WooCommerce total ${wooOrder.total} differs from payment total ${total.toFixed(2)}.`);
+    if (config.woocommerce.enabled && (wooOrder.currency !== 'EUR' || !Number.isFinite(Number(wooOrder.total)) ||
+        Math.round(Number(wooOrder.total) * 100) !== Math.round(total * 100) ||
+        (!config.makecommerce.enabled && !isHttpsPaymentUrl(wooOrder.payment_url)))) {
+      console.error('WooCommerce order cannot be used for checkout', { orderId: wooOrder.id });
       try { await woocommerce.cancelOrder(wooOrder.id); } catch (cancelError) {
         console.error(`Could not cancel mismatched WooCommerce order ${wooOrder.id}:`, cancelError);
       }
-      throw new Error('Checkout totals do not match. No payment transaction was created.');
+      throw new Error('WooCommerce did not return valid checkout details.');
     }
     const statusToken = crypto.randomBytes(32).toString('hex');
     const order = saveOrder({
@@ -200,6 +186,7 @@ app.post('/api/payments/sessions', checkoutLimiter, async (request, response, ne
       paymentStatus: 'pending',
       paymentProvider: config.makecommerce.enabled ? 'makecommerce' : 'woocommerce',
       shippingStatus: 'not_created',
+      shipmentProvider: config.shippingProvider,
       amount: total,
       paymentUrl: wooOrder.payment_url || null,
       customer: orderRequest.customer,
@@ -211,28 +198,40 @@ app.post('/api/payments/sessions', checkoutLimiter, async (request, response, ne
       createdAt: new Date().toISOString(),
     });
     if (config.makecommerce.enabled) {
-      const transaction = await makecommerce.createTransaction({
-        orderId: order.id,
-        amount: total,
-        customer: orderRequest.customer,
-        ip: request.ip,
-        country: orderRequest.delivery.country.toLowerCase(),
-        locale: 'lv',
-      });
-      if (!transaction.transactionId) throw new Error('MakeCommerce did not return a transaction ID.');
-      updateOrder(order.id, { paymentUrl: transaction.paymentUrl, transactionId: transaction.transactionId, amount: total });
-      order.paymentUrl = transaction.paymentUrl;
+      try {
+        const transaction = await makecommerce.createTransaction({
+          orderId: order.id,
+          amount: total,
+          customer: orderRequest.customer,
+          ip: request.ip,
+          country: orderRequest.delivery.country.toLowerCase(),
+          locale: 'lv',
+        });
+        if (!transaction.transactionId || !isHttpsPaymentUrl(transaction.paymentUrl)) {
+          throw new Error('MakeCommerce did not return valid checkout details.');
+        }
+        updateOrder(order.id, { paymentUrl: transaction.paymentUrl, transactionId: transaction.transactionId });
+        order.paymentUrl = transaction.paymentUrl;
+      } catch (error) {
+        updateOrder(order.id, { checkoutError: 'Verify the MakeCommerce transaction before closing this WooCommerce order.' });
+        console.error('Checkout could not start a MakeCommerce transaction', { orderId: order.id });
+        throw error;
+      }
     }
     response.status(201).json({ orderId: order.id, statusToken, checkoutUrl: order.paymentUrl, status: order.status });
   } catch (error) { next(error); }
 });
+
+function isHttpsPaymentUrl(value) {
+  try { return new URL(value).protocol === 'https:'; } catch { return false; }
+}
 
 app.get('/api/orders/:orderId', (request, response) => {
   const order = getOrder(request.params.orderId);
   const token = request.header('x-order-status-token');
   const expected = order?.statusToken;
   // Do not reveal whether the order exists or its payment status without the secret token.
-  if (!expected || !token || token.length !== expected.length ||
+  if (!expected || !token || !/^[0-9a-f]{64}$/.test(token) ||
       !crypto.timingSafeEqual(Buffer.from(token), Buffer.from(expected))) {
     return response.status(404).json({ message: 'Pasūtījums nav atrasts.' });
   }
@@ -244,55 +243,18 @@ function verifySignature(request, secret, headerName) {
   const received = request.header(headerName);
   if (!received || !request.rawBody) return false;
   const expected = crypto.createHmac('sha256', secret).update(request.rawBody).digest('base64');
-  if (received.length !== expected.length) return false;
-  return crypto.timingSafeEqual(Buffer.from(received), Buffer.from(expected));
+  const receivedBytes = Buffer.from(received);
+  const expectedBytes = Buffer.from(expected);
+  return receivedBytes.length === expectedBytes.length && crypto.timingSafeEqual(receivedBytes, expectedBytes);
 }
 
 app.post('/api/webhooks/woocommerce', async (request, response, next) => {
   try {
     if (!verifySignature(request, config.webhookSecrets.woocommerce, 'x-wc-webhook-signature')) return response.status(401).json({ message: 'Invalid webhook signature.' });
-    const order = request.body;
-    if (order.id) {
-      const existingOrder = getOrder(order.id);
-      if (!existingOrder) return response.json({ received: true });
-      // Older orders lack a provider field. In MakeCommerce mode, a legacy order
-      // without a transaction ID can also be an unfinished MakeCommerce checkout.
-      const requiresMakeCommercePayment = existingOrder.paymentProvider === 'makecommerce' ||
-        (!existingOrder.paymentProvider && (Boolean(existingOrder.transactionId) || config.makecommerce.enabled));
-      const incomingPaymentStatus = ['refunded', 'cancelled', 'failed'].includes(order.status)
-        ? order.status
-        : (order.date_paid || ['processing', 'completed'].includes(order.status) ? 'paid' : order.status);
-      if (requiresMakeCommercePayment && incomingPaymentStatus === 'paid' && existingOrder.paymentStatus !== 'paid') {
-        return response.json({ received: true });
-      }
-      // Old pending webhooks cannot undo a confirmed payment.
-      const paymentStatus = existingOrder.paymentStatus === 'paid' && !['paid', 'refunded'].includes(incomingPaymentStatus)
-        ? 'paid' : incomingPaymentStatus;
-      updateOrder(order.id, { status: order.status, paymentStatus });
-      if (paymentStatus === 'paid' && !requiresMakeCommercePayment) {
-        try { await ensureShipment(order.id); } catch (shipmentError) {
-          console.error('Paid WooCommerce order requires shipping review:', order.id, shipmentError);
-        }
-      }
-    }
+    acceptWooCommerceOrder(request.body, config.makecommerce.enabled);
     response.json({ received: true });
   } catch (error) { next(error); }
 });
-
-const paying = new Set();
-async function markPaid(orderId) {
-  const order = getOrder(orderId);
-  if (!order || paying.has(String(orderId))) return;
-  paying.add(String(orderId));
-  try {
-  // Update WooCommerce first so a failed call can be retried by the next MakeCommerce notification.
-  if (order.paymentStatus !== 'paid') await woocommerce.markPaid(orderId);
-  updateOrder(orderId, { status: 'processing', paymentStatus: 'paid' });
-  try { await ensureShipment(orderId); } catch (shipmentError) {
-    console.error('Paid MakeCommerce order requires shipping review:', orderId, shipmentError);
-  }
-  } finally { paying.delete(String(orderId)); }
-}
 
 function parseSigned(body) {
   if (!verifyMac(body?.json, body?.mac)) return null;
@@ -304,37 +266,28 @@ function redirectToShop(response, status, orderId) {
   response.redirect(303, url);
 }
 
-// Applies a signed MakeCommerce payment message. Used by both the server-to-server notification and the
-// customer return redirect, so the order is finalised (and the shipment created) even when the
-// notification URL is unreachable, e.g. PUBLIC_API_URL pointing at localhost. markPaid is idempotent.
-async function applyPaymentMessage(message) {
-  const order = getOrder(message.reference);
-  if (!order?.transactionId || message.transaction !== order.transactionId) return;
-  if (message.status === 'COMPLETED' && message.currency === 'EUR' &&
-      Number(message.amount) === Number(order.amount?.toFixed(2))) {
-    await markPaid(order.id);
-  } else if (order.paymentStatus !== 'paid' && ['CANCELLED', 'EXPIRED', 'FAILED'].includes(message.status)) {
-    updateOrder(order.id, { paymentStatus: message.status.toLowerCase() });
-  }
-}
-
 // MakeCommerce POSTs the customer back here with form fields `json` and `mac`.
-async function handleReturn(request, response, fallbackStatus) {
+function handleReturn(request, response, fallbackStatus) {
   const message = parseSigned(request.body);
   if (!message) return redirectToShop(response, 'failed', '');
-  const awaitingConfirmation = ['COMPLETED', 'APPROVED'].includes(message.status);
-  try { await applyPaymentMessage(message); } catch (error) { console.error('MakeCommerce return handling failed', error); }
-  const verifiedPaid = getOrder(message.reference)?.paymentStatus === 'paid';
-  redirectToShop(response, verifiedPaid ? 'success' : (awaitingConfirmation ? 'pending' : fallbackStatus), message.reference);
+  try { acceptMakeCommercePayment(message, request.body.json); } catch (error) {
+    console.error('MakeCommerce return handling failed', error);
+    return redirectToShop(response, 'pending', message.reference);
+  }
+  const order = getOrder(message.reference);
+  const matches = order?.transactionId && order.transactionId === message.transaction;
+  const status = matches && order.paymentStatus === 'paid' ? 'success'
+    : ['COMPLETED', 'APPROVED'].includes(message.status) ? 'pending' : fallbackStatus;
+  redirectToShop(response, status, message.reference);
 }
 app.post('/api/payments/return', (request, response) => handleReturn(request, response, 'pending'));
 app.post('/api/payments/cancel', (request, response) => handleReturn(request, response, 'cancelled'));
 
-app.post('/api/webhooks/makecommerce', async (request, response) => {
+app.post('/api/webhooks/makecommerce', (request, response) => {
   const message = parseSigned(request.body);
   if (!message) return response.status(401).json({ message: 'Invalid signature.' });
   try {
-    await applyPaymentMessage(message);
+    acceptMakeCommercePayment(message, request.body.json);
     response.status(200).json({ received: true });
   } catch (error) {
     console.error('MakeCommerce notification handling failed', error);
@@ -348,7 +301,12 @@ app.use((error, _request, response, _next) => {
   response.status(500).json({ message: 'Radās kļūda. Lūdzu, mēģini vēlreiz vēlāk.' });
 });
 
-export { app };
+export { app, processPendingOrders };
 if (config.nodeEnv !== 'test') {
   app.listen(config.port, () => console.log(`CHAI AND CITY API listening on http://localhost:${config.port}`));
+  async function pollOrders() {
+    try { await processPendingOrders(); } catch (error) { console.error('Order processor stopped this pass:', error); }
+    setTimeout(pollOrders, 5_000).unref();
+  }
+  setImmediate(pollOrders);
 }

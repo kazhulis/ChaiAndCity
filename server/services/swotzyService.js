@@ -1,4 +1,5 @@
 import { config } from '../config.js';
+import { ValidationError } from '../errors.js';
 import { WooCommerceService } from './woocommerceService.js';
 
 const CACHE_MS = 6 * 60 * 60 * 1000;
@@ -108,7 +109,7 @@ export class SwotzyService {
     const { type, carrier } = parseOptionId(method);
     if (type !== 'pickuppoint' || !/^[A-Z_]+$/.test(carrier || '')) return [];
     const point = (await this.getParcelLockers(method, country)).find((locker) => locker.id === String(parcelshopId));
-    if (!point) throw new Error('Izvēlētais pakomāts šim pārvadātājam nav pieejams.');
+    if (!point) throw new ValidationError('Izvēlētais pakomāts šim pārvadātājam nav pieejams.');
 
     const sender = await getSender();
     const pkg = packageFor(itemCount);
@@ -183,7 +184,6 @@ export class SwotzyService {
   }
 
   async createShipment(order) {
-    if (config.shippingProvider !== 'swotzy') return { shipmentId: `mock-${order.id}`, status: 'pending' };
     const { type, carrier } = parseOptionId(order.delivery.method);
     const { currency } = config.swotzy;
     const sender = await getSender();
@@ -214,6 +214,6 @@ export class SwotzyService {
       reference_id: String(order.id),
     };
     const created = await request('/orders', { method: 'POST', body: JSON.stringify(body) });
-    return { shipmentId: String(created.id), status: created.status || 'created' };
+    return { shipmentId: created?.id ? String(created.id) : null, status: created?.status || 'created' };
   }
 }

@@ -94,7 +94,7 @@ export class MakeCommerceShippingService {
       type,
       carrier: rate.carrier,
       name: rate.title,
-      price: Number(rate.price) / 100,
+      price: rate.price === null || rate.price === undefined || rate.price === '' ? null : Number(rate.price) / 100,
       image: rate.image,
     })));
   }
@@ -132,6 +132,6 @@ export class MakeCommerceShippingService {
         },
       }]),
     });
-    return { shipmentId: created.trackingId, status: created.shipment?.status || 'CREATED', trackingLink: created.trackingLink };
+    return { shipmentId: created.trackingId || created.shipment?.id || null, status: created.shipment?.status || 'CREATED' };
   }
 }

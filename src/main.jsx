@@ -482,7 +482,7 @@ function Checkout() {
       .then((rateResponse) => {
         if (!active) return;
         const rates = Array.isArray(rateResponse) ? rateResponse : rateResponse?.options || rateResponse?.data || [];
-        const rate = rates.find((option) => option?.id === deliveryMethod && Number.isFinite(Number(option.price)));
+        const rate = rates.find((option) => option?.id === deliveryMethod && Number.isFinite(option.price) && option.price >= 0);
         if (!rate) {
           setShippingRateError('Šim pakomātam neizdevās iegūt piegādes cenu.');
           return;
@@ -505,7 +505,7 @@ function Checkout() {
   const deliveryOptions = lockers.map((locker) => ({ id: locker.id, label: locker.name || locker.label || locker.address, address: locker.address, city: locker.city, postcode: locker.postcode }));
   const selectedDeliveryLocation = deliveryOptions.find((option) => option.id === selectedLocker);
   const shippingReady = Boolean(selectedCountry && selectedOption && !loadingCountries && !loadingShippingOptions
-    && Number.isFinite(Number(shippingPrice))
+    && Number.isFinite(shippingPrice) && shippingPrice >= 0
     && (!usesLockerPicker || (!loadingLockers && !loadingShippingRate && !shippingRateError && lockers.length > 0 && selectedLocker)));
   const submitOrder = async (event) => {
     event.preventDefault();
@@ -544,7 +544,7 @@ function Checkout() {
         total: subtotal + shipping,
       });
       if (payment.orderId && payment.statusToken) {
-        sessionStorage.setItem(`chai-payment-status:${payment.orderId}`, payment.statusToken);
+        try { sessionStorage.setItem(`chai-payment-status:${payment.orderId}`, payment.statusToken); } catch { /* Storage may be blocked. */ }
       }
       if (payment.checkoutUrl) { window.location.assign(payment.checkoutUrl); return; }
       setSubmitted(true);
@@ -651,10 +651,9 @@ function PaymentResult() {
         if (order.paymentStatus === 'paid') {
           setVerifiedStatus('paid');
           clear();
-          try { sessionStorage.removeItem(key); } catch { /* Storage may be blocked. */ }
           return;
         }
-        if (['cancelled', 'failed', 'expired'].includes(order.paymentStatus)) {
+        if (['cancelled', 'failed', 'expired', 'part_refunded', 'refunded'].includes(order.paymentStatus)) {
           setVerifiedStatus(order.paymentStatus);
           return;
         }
@@ -678,6 +677,8 @@ function PaymentResult() {
     cancelled: ['Maksājums atcelts', 'Maksājums netika veikts. Vari mēģināt vēlreiz.'],
     failed: ['Maksājums neizdevās', 'Maksājums netika pabeigts. Vari mēģināt vēlreiz.'],
     expired: ['Maksājuma laiks beidzies', 'Maksājums netika pabeigts. Vari mēģināt vēlreiz.'],
+    part_refunded: ['Maksājums daļēji atmaksāts', 'Ja tev ir jautājumi par pasūtījumu vai atmaksu, sazinies ar veikalu.'],
+    refunded: ['Maksājums atmaksāts', 'Maksājums par šo pasūtījumu ir atmaksāts.'],
     checking: ['Pārbaudām maksājumu', 'Lūdzu, uzgaidi, kamēr pārbaudām pasūtījuma statusu.'],
     pending: ['Maksājums tiek apstrādāts', 'Apmaksa vēl nav apstiprināta. Ja maksāji, nepabeidz maksājumu atkārtoti, pirms pārbaudi statusu.'],
     unverified: ['Maksājuma statusu nevar pārbaudīt', 'Nevaram apstiprināt apmaksu šajā pārlūkā. Ja maksāji, nepabeidz maksājumu atkārtoti, pirms sazinies ar veikalu.'],

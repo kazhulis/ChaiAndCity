@@ -22,10 +22,9 @@ export function calculateTotal(order, shippingOptions, productPrices) {
 
 export function verifyMac(json, mac) {
   const secret = config.makecommerce.secretKey;
-  if (!secret || typeof json !== 'string' || typeof mac !== 'string') return false;
-  const expected = crypto.createHash('sha512').update(json + secret).digest('hex').toUpperCase();
-  const received = mac.toUpperCase();
-  return received.length === expected.length && crypto.timingSafeEqual(Buffer.from(received), Buffer.from(expected));
+  if (!secret || typeof json !== 'string' || typeof mac !== 'string' || !/^[0-9a-f]{128}$/i.test(mac)) return false;
+  const expected = crypto.createHash('sha512').update(json + secret).digest();
+  return crypto.timingSafeEqual(Buffer.from(mac, 'hex'), expected);
 }
 
 export class MakeCommerceService {
@@ -61,7 +60,8 @@ export class MakeCommerceService {
       throw new Error(`MakeCommerce: ${body?.message || response.status}${details ? ` (${details})` : ''}`);
     }
     const redirect = body?.payment_methods?.other?.find((method) => method.name === 'redirect');
-    if (!redirect?.url) throw new Error('MakeCommerce neatgrieza maksājuma saiti.');
-    return { transactionId: body.id, paymentUrl: redirect.url };
+    const paymentUrl = redirect?.url || body?._links?.Pay?.href;
+    if (!paymentUrl) throw new Error('MakeCommerce neatgrieza maksājuma saiti.');
+    return { transactionId: body.id, paymentUrl };
   }
 }
