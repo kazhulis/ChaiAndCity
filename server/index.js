@@ -3,13 +3,13 @@ import cors from 'cors';
 import express from 'express';
 import { assertProductionConfig, config } from './config.js';
 import { ValidationError } from './errors.js';
-import { acceptMakeCommercePayment, acceptWooCommerceOrder, createOrderProcessor } from './paymentWorkflow.js';
+import { acceptMakeCommercePayment, acceptWooCommerceOrder, createOrderProcessor, reconcileMakeCommercePayment } from './paymentWorkflow.js';
 import { rateLimit } from './rateLimit.js';
 import { MakeCommerceService, calculateTotal, verifyMac } from './services/makecommerceService.js';
 import { MakeCommerceShippingService, isShippingCountrySupported, isShippingEnabled, parseOptionId } from './services/makecommerceShippingService.js';
 import { SwotzyService } from './services/swotzyService.js';
 import { WooCommerceService } from './services/woocommerceService.js';
-import { getOrder, initializeStore, saveOrder, updateOrder } from './store.js';
+import { claimPaymentLookups, getOrder, initializeStore, saveOrder, transact, updateOrder } from './store.js';
 import { canonicalizeDelivery, validateOrder } from './validation.js';
 
 assertProductionConfig();
@@ -226,7 +226,19 @@ function isHttpsPaymentUrl(value) {
   try { return new URL(value).protocol === 'https:'; } catch { return false; }
 }
 
-app.get('/api/orders/:orderId', (request, response) => {
+const paymentChecks = new Map();
+async function checkMakeCommercePayment(order) {
+  if (!config.makecommerce.enabled || !order?.transactionId ||
+      !['pending', 'cancelled', 'failed', 'expired'].includes(order.paymentStatus)) return;
+  if (paymentChecks.has(String(order.id))) return paymentChecks.get(String(order.id));
+  const check = reconcileMakeCommercePayment(order, makecommerce).catch((error) => {
+    console.error('MakeCommerce transaction lookup failed', { orderId: order.id, error: error.message });
+  }).finally(() => paymentChecks.delete(String(order.id)));
+  paymentChecks.set(String(order.id), check);
+  return check;
+}
+
+app.get('/api/orders/:orderId', async (request, response, next) => {
   const order = getOrder(request.params.orderId);
   const token = request.header('x-order-status-token');
   const expected = order?.statusToken;
@@ -235,7 +247,11 @@ app.get('/api/orders/:orderId', (request, response) => {
       !crypto.timingSafeEqual(Buffer.from(token), Buffer.from(expected))) {
     return response.status(404).json({ message: 'Pasūtījums nav atrasts.' });
   }
-  response.json({ status: order.status, paymentStatus: order.paymentStatus });
+  try {
+    await checkMakeCommercePayment(order);
+    const current = getOrder(order.id);
+    response.set('Cache-Control', 'no-store').json({ status: current.status, paymentStatus: current.paymentStatus });
+  } catch (error) { next(error); }
 });
 
 function verifySignature(request, secret, headerName) {
@@ -261,32 +277,49 @@ function parseSigned(body) {
   try { return JSON.parse(body.json); } catch { return null; }
 }
 
-function redirectToShop(response, status, orderId) {
-  const url = `${config.frontendUrl.replace(/\/$/, '')}/#/maksajums?status=${status}&order=${encodeURIComponent(orderId || '')}`;
-  response.redirect(303, url);
+function redirectToShop(response, status, orderId, statusToken) {
+  const params = new URLSearchParams({ status, order: String(orderId || '') });
+  // The fragment is available to the returning browser even when it opens a new tab.
+  if (statusToken) params.set('token', statusToken);
+  const url = `${config.frontendUrl.replace(/\/$/, '')}/#/maksajums?${params}`;
+  response.set('Cache-Control', 'no-store').redirect(303, url);
 }
 
 // MakeCommerce POSTs the customer back here with form fields `json` and `mac`.
-function handleReturn(request, response, fallbackStatus) {
+async function handleReturn(request, response) {
   const message = parseSigned(request.body);
   if (!message) return redirectToShop(response, 'failed', '');
+  const initialOrder = getOrder(message.reference);
+  const matches = initialOrder?.transactionId && initialOrder.transactionId === message.transaction &&
+    (!initialOrder.paymentProvider || initialOrder.paymentProvider === 'makecommerce');
+  console.info('MakeCommerce browser return', { orderId: message.reference, status: message.status, matched: Boolean(matches) });
+  // Orders imported from the October backend predate browser verification tokens.
+  const statusToken = matches ? transact(() => {
+    const current = getOrder(initialOrder.id);
+    return current.statusToken || updateOrder(current.id, { statusToken: crypto.randomBytes(32).toString('hex') }).statusToken;
+  }) : undefined;
   try { acceptMakeCommercePayment(message, request.body.json); } catch (error) {
     console.error('MakeCommerce return handling failed', error);
-    return redirectToShop(response, 'pending', message.reference);
+    return redirectToShop(response, 'pending', message.reference, statusToken);
   }
+  if (!matches) return redirectToShop(response, 'pending', message.reference);
+  await checkMakeCommercePayment(getOrder(message.reference));
   const order = getOrder(message.reference);
-  const matches = order?.transactionId && order.transactionId === message.transaction;
-  const status = matches && order.paymentStatus === 'paid' ? 'success'
-    : ['COMPLETED', 'APPROVED'].includes(message.status) ? 'pending' : fallbackStatus;
-  redirectToShop(response, status, message.reference);
+  const status = order.paymentStatus === 'paid' ? 'success' : order.paymentStatus || 'pending';
+  redirectToShop(response, status, message.reference, statusToken);
 }
-app.post('/api/payments/return', (request, response) => handleReturn(request, response, 'pending'));
-app.post('/api/payments/cancel', (request, response) => handleReturn(request, response, 'cancelled'));
+app.post(['/api/payments/return', '/api/payments/cancel'], (request, response, next) => {
+  handleReturn(request, response).catch(next);
+});
 
 app.post('/api/webhooks/makecommerce', (request, response) => {
   const message = parseSigned(request.body);
-  if (!message) return response.status(401).json({ message: 'Invalid signature.' });
+  if (!message) {
+    console.warn('MakeCommerce notification rejected: invalid signature');
+    return response.status(401).json({ message: 'Invalid signature.' });
+  }
   try {
+    console.info('MakeCommerce notification', { orderId: message.reference, status: message.status });
     acceptMakeCommercePayment(message, request.body.json);
     response.status(200).json({ received: true });
   } catch (error) {
@@ -305,7 +338,12 @@ export { app, processPendingOrders };
 if (config.nodeEnv !== 'test') {
   app.listen(config.port, () => console.log(`CHAI AND CITY API listening on http://localhost:${config.port}`));
   async function pollOrders() {
-    try { await processPendingOrders(); } catch (error) { console.error('Order processor stopped this pass:', error); }
+    try {
+      if (config.makecommerce.enabled) {
+        await Promise.all(claimPaymentLookups(Date.now()).map(checkMakeCommercePayment));
+      }
+      await processPendingOrders();
+    } catch (error) { console.error('Order processor stopped this pass:', error); }
     setTimeout(pollOrders, 5_000).unref();
   }
   setImmediate(pollOrders);

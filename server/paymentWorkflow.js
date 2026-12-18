@@ -61,6 +61,23 @@ export function acceptMakeCommercePayment(message, rawMessage) {
   if (issue) console.error('MakeCommerce payment requires review', { orderId, transactionId, reason: issue });
 }
 
+// Fetch the provider's current transaction state when a notification is late or missing.
+export async function reconcileMakeCommercePayment(order, makecommerce) {
+  if (!order?.transactionId || (order.paymentProvider && order.paymentProvider !== 'makecommerce') ||
+      captured.has(order.paymentStatus)) return;
+  const transaction = await makecommerce.getTransaction(order.transactionId);
+  if (transaction?.id !== order.transactionId || String(transaction.reference) !== String(order.id) ||
+      transaction.currency !== 'EUR' || paymentAmount(transaction.amount) !== paymentAmount(order.amount)) {
+    throw new Error('MakeCommerce transaction identity, amount or currency does not match the order.');
+  }
+  const message = {
+    reference: String(order.id), transaction: transaction.id, status: transaction.status,
+    amount: transaction.amount, currency: transaction.currency,
+  };
+  acceptMakeCommercePayment(message, JSON.stringify(message));
+  return transaction.status;
+}
+
 export function acceptWooCommerceOrder(message, makeCommerceEnabled) {
   if (!message?.id) return;
   transact(() => {

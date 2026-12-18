@@ -39,6 +39,7 @@ let shippingFailure = false;
 let loseWooPaidResponse = false;
 let pauseWooPaidWrite;
 const wooOrders = new Map();
+const makeCommerceTransactions = new Map();
 const calls = {
   wooCreated: 0, wooCancelled: 0, transactions: 0, paidUpdates: 0, shipments: 0,
   wooUpdates: [], refundRequests: 0,
@@ -108,9 +109,16 @@ globalThis.fetch = async (input, options = {}) => {
   }
   if (url.hostname === 'makecommerce.invalid' && url.pathname === '/v1/transactions' && method === 'POST') {
     calls.transactions += 1;
+    const id = `transaction-${calls.transactions}`;
+    const { transaction } = JSON.parse(options.body);
+    makeCommerceTransactions.set(id, { id, ...transaction, status: 'PENDING' });
     const url = 'https://makecommerce.invalid/checkout';
     const links = calls.transactions % 2 ? { payment_methods: { other: [{ name: 'redirect', url }] } } : { _links: { Pay: { href: url } } };
-    return json({ id: `transaction-${calls.transactions}`, ...links });
+    return json({ id, ...links });
+  }
+  if (url.hostname === 'makecommerce.invalid' && url.pathname.startsWith('/v1/transactions/') && method === 'GET') {
+    const transaction = makeCommerceTransactions.get(url.pathname.split('/').pop());
+    return transaction ? json(transaction) : json({ message: 'Unknown transaction' }, 404);
   }
   throw new Error(`Unexpected external call: ${method} ${url.hostname}${url.pathname}`);
 };
@@ -354,7 +362,9 @@ try {
   });
 
   async function startCheckout() {
-    const response = await api('/api/payments/sessions', { method: 'POST', body: orderPayload() });
+    const response = await api('/api/payments/sessions', {
+      method: 'POST', body: orderPayload(), headers: { 'x-forwarded-for': `192.0.2.${nextOrderId % 250 + 1}` },
+    });
     assert.equal(response.status, 201);
     const { orderId } = await response.json();
     return getOrder(orderId);
@@ -485,6 +495,54 @@ try {
     assert.match(returned.headers.get('location'), /status=pending/);
     assert.equal((await api('/api/webhooks/makecommerce', { method: 'POST', body: message })).status, 200);
     assert.equal(getOrder(order.id).paymentStatus, 'pending');
+    assert.equal(calls.paidUpdates, paidUpdates);
+    assert.equal(calls.shipments, shipments);
+  });
+
+  await test('signed cancel return restores browser verification and recovers a missed completion notification', async () => {
+    const order = await startCheckout();
+    updateOrder(order.id, { statusToken: undefined });
+    const transaction = makeCommerceTransactions.get(order.transactionId);
+    transaction.status = 'COMPLETED';
+    const body = new URLSearchParams(providerMessage(order, 'PENDING'));
+    const returned = await originalFetch(`${apiRoot}/api/payments/cancel`, { method: 'POST', body, redirect: 'manual' });
+    assert.equal(returned.status, 303);
+    const params = new URL(returned.headers.get('location')).hash.split('?')[1];
+    const result = new URLSearchParams(params);
+    assert.equal(result.get('status'), 'success');
+    assert.match(result.get('token'), /^[0-9a-f]{64}$/);
+    assert.equal(result.get('token'), getOrder(order.id).statusToken);
+    assert.equal(getOrder(order.id).paymentStatus, 'paid');
+    const status = await api(`/api/orders/${order.id}`, { token: result.get('token') });
+    assert.equal((await status.json()).paymentStatus, 'paid');
+    const { paidUpdates, shipments } = calls;
+    await processPendingOrders();
+    assert.equal(calls.paidUpdates, paidUpdates + 1);
+    assert.equal(calls.shipments, shipments + 1);
+  });
+
+  await test('authenticated status checks recover delayed completion without accepting a mismatched provider amount', async () => {
+    const order = await startCheckout();
+    const provider = makeCommerceTransactions.get(order.transactionId);
+    provider.status = 'COMPLETED';
+    provider.amount = '1.00';
+    const token = getOrder(order.id).statusToken;
+    assert.equal((await (await api(`/api/orders/${order.id}`, { token })).json()).paymentStatus, 'pending');
+    provider.amount = '14.99';
+    assert.equal((await (await api(`/api/orders/${order.id}`, { token })).json()).paymentStatus, 'paid');
+    await processPendingOrders();
+  });
+
+  await test('a cancelled payment stays cancelled and a mismatched return does not expose a status token', async () => {
+    const order = await startCheckout();
+    makeCommerceTransactions.get(order.transactionId).status = 'CANCELLED';
+    const { paidUpdates, shipments } = calls;
+    const cancelled = await api('/api/payments/cancel', { method: 'POST', body: providerMessage(order, 'CANCELLED'), redirect: 'manual' });
+    assert.match(cancelled.headers.get('location'), /status=cancelled/);
+    assert.equal(getOrder(order.id).paymentStatus, 'cancelled');
+    const mismatch = await api('/api/payments/cancel', { method: 'POST', body: providerMessage(order, 'CANCELLED', { transaction: 'another-transaction' }), redirect: 'manual' });
+    assert.doesNotMatch(mismatch.headers.get('location'), /token=/);
+    await processPendingOrders();
     assert.equal(calls.paidUpdates, paidUpdates);
     assert.equal(calls.shipments, shipments);
   });

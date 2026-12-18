@@ -123,6 +123,26 @@ export function getWorkOrderIds(now) {
   `).all(now, now).map(({ id }) => id);
 }
 
+export function claimPaymentLookups(now) {
+  return transact(() => {
+    const orders = database.prepare(`
+      SELECT body FROM orders WHERE
+        json_extract(body, '$.transactionId') IS NOT NULL
+        AND coalesce(json_extract(body, '$.paymentProvider'), 'makecommerce') = 'makecommerce'
+        AND json_extract(body, '$.paymentStatus') IN ('pending', 'cancelled', 'failed', 'expired')
+        AND json_extract(body, '$.createdAt') >= ?
+        AND coalesce(json_extract(body, '$.paymentLookupNextAt'), 0) <= ?
+      ORDER BY coalesce(json_extract(body, '$.paymentLookupNextAt'), 0) LIMIT 5
+    `).all(new Date(now - 7 * 24 * 60 * 60_000).toISOString(), now);
+    return orders.map(({ body }) => {
+      const order = JSON.parse(body);
+      const recent = now - Date.parse(order.createdAt) < 60 * 60_000;
+      const interval = recent ? 5 * 60_000 : 60 * 60_000;
+      return updateOrder(order.id, { paymentLookupNextAt: now + interval });
+    });
+  });
+}
+
 export function getReviewItems() {
   initializeStore();
   const events = database.prepare(`

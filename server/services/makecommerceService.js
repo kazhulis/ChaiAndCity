@@ -28,6 +28,16 @@ export function verifyMac(json, mac) {
 }
 
 export class MakeCommerceService {
+  async getTransaction(transactionId) {
+    const { shopId, secretKey, apiUrl } = config.makecommerce;
+    const response = await fetch(`${apiUrl}/v1/transactions/${encodeURIComponent(transactionId)}`, {
+      signal: AbortSignal.timeout(8_000),
+      headers: { Authorization: `Basic ${Buffer.from(`${shopId}:${secretKey}`).toString('base64')}` },
+    });
+    if (!response.ok) throw new Error(`MakeCommerce transaction lookup failed with HTTP ${response.status}.`);
+    return response.json();
+  }
+
   async createTransaction({ orderId, amount, customer, ip, country, locale }) {
     const { shopId, secretKey, apiUrl, publicApiUrl } = config.makecommerce;
     const callback = (path) => ({ url: `${publicApiUrl}${path}`, method: 'POST' });

@@ -630,15 +630,26 @@ function Checkout() {
 
 function PaymentResult() {
   const { clear } = useContext(CartContext);
-  const [params] = useSearchParams();
+  const [params, setParams] = useSearchParams();
   const orderId = params.get('order');
+  const returnToken = params.get('token');
   const [verifiedStatus, setVerifiedStatus] = useState('checking');
   useEffect(() => {
     let active = true;
     let timer;
     let token;
     const key = `chai-payment-status:${orderId}`;
-    try { token = orderId ? sessionStorage.getItem(key) : null; } catch { token = null; }
+    if (orderId && /^[0-9a-f]{64}$/.test(returnToken || '')) {
+      token = returnToken;
+      try {
+        sessionStorage.setItem(key, token);
+        const cleanParams = new URLSearchParams(params);
+        cleanParams.delete('token');
+        setParams(cleanParams, { replace: true });
+      } catch { /* Keep the token in the fragment if storage is blocked. */ }
+    } else {
+      try { token = orderId ? sessionStorage.getItem(key) : null; } catch { token = null; }
+    }
     if (!token) {
       setVerifiedStatus('unverified');
       return undefined;
@@ -665,13 +676,16 @@ function PaymentResult() {
           setVerifiedStatus('pending');
         }
       } catch {
-        if (active) setVerifiedStatus('unverified');
+        if (!active) return;
+        checks += 1;
+        if (checks < 6) timer = setTimeout(checkOrder, 2500);
+        else setVerifiedStatus('unverified');
       }
     }
     setVerifiedStatus('checking');
     checkOrder();
     return () => { active = false; clearTimeout(timer); };
-  }, [orderId]);
+  }, [orderId, returnToken]);
   const messages = {
     paid: ['Paldies! Maksājums saņemts', 'Tavs pasūtījums ir apmaksāts. Apstiprinājums tiks nosūtīts uz e-pastu.'],
     cancelled: ['Maksājums atcelts', 'Maksājums netika veikts. Vari mēģināt vēlreiz.'],
