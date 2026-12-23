@@ -425,7 +425,7 @@ button {
 
 .product-grid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 24px;
 }
 
@@ -465,6 +465,8 @@ button {
 
 .product-image-wrap {
   display: block;
+  margin: -14px -14px 0;
+  border-radius: 21px 21px 0 0;
   overflow: hidden;
   aspect-ratio: 1 / 1.12;
   background: #e7e0d2;
