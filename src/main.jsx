@@ -9,6 +9,9 @@ import { getProductPrices } from './services/productService';
 import heroImage from './assets/IMG_Hero.png';
 import processImage from './assets/IMG_Process.JPG';
 import buttonsImage from './assets/IMG_Pogas.JPG';
+import assortmentImage from './assets/products/POGU_IZLASE/Main.JPG';
+import assortmentDetail1 from './assets/products/POGU_IZLASE/IMG_5729.JPG';
+import assortmentDetail2 from './assets/products/POGU_IZLASE/IMG_5741.JPG';
 
 const productImageFiles = import.meta.glob('./assets/products/*/*.png', {
   eager: true,
@@ -22,6 +25,17 @@ function getProductImages(folder) {
     .filter(Boolean);
 }
 const baseProducts = [
+  {
+    id: 'pogu-izlase',
+    name: 'POGU IZLASE',
+    isNew: true,
+    collection: 'izlases',
+    woocommerceId: 121,
+    image: assortmentImage,
+    images: [assortmentImage, assortmentDetail1, assortmentDetail2],
+    contents: '10 nosauktas tējas un 2 noslēpumainas tējas',
+    description: 'Presētu zāļu tēju izlase, kura tapusi mūsu darbības 10 gadu laikā! Kolekcijas izveidošanai izmantotas 45 dažādu augu daļas. Starp 10 nosauktajiem tēju veidiem ar definētām sastāvdaļām jūs atradīsiet arī pārsteigumu – divas noslēpumainas tējas ar neatklātu sastāvu. Tējas degustēšana un minēšana sakņojas senās Āzijas galma kultūras tradīcijās.',
+  },
   {
     id: 'uguns-udens-stihijas',
     name: 'UGUNS/ŪDENS',
@@ -130,7 +144,6 @@ function Header() {
     <Link className="brand" to="/">CHAI AND CITY</Link>
     <nav className={open ? 'main-nav is-open' : 'main-nav'} aria-label="Galvenā navigācija">
       <Link to="/kolekcijas/stihijas" onClick={() => setOpen(false)}>Iepērcies</Link>
-      {/*<Link to="/kolekcijas" onClick={() => setOpen(false)}>Kolekcijas</Link>*/}
     </nav>
     <Link className="cart-link" to="/grozins" aria-label={`Groziņš, ${count} preces`}>
       <ShoppingBag size={18} strokeWidth={1.4} /><span>Groziņš</span><b>{count}</b>
@@ -148,6 +161,9 @@ function AddButton({ product, quantity = 1 }) {
 }
 
 function ProductContents({ product }) {
+  if (product.contents) {
+    return <div className="product-contents"><span className="product-contents-total">{product.contents}</span></div>;
+  }
   const blends = product.name.split('/');
   return <div className="product-contents">
     <div className="product-contents-blends">
@@ -163,19 +179,27 @@ function ProductContents({ product }) {
   </div>;
 }
 
+function ProductImage({ product }) {
+  return <>
+    <img src={product.image} alt={`${product.name} tējas iepakojums`} />
+    {product.isNew && <span className="product-ribbon">Jaunums</span>}
+  </>;
+}
+
 function ProductCard({ product }) {
   const { pricesLoading } = useCart();
   const loading = pricesLoading && product.price === null;
   return <article className={`product-card${loading ? ' is-loading' : ''}`} aria-busy={loading}>
-    <Link to={`/produkti/${product.id}`} className="product-image-wrap"><img src={product.image} alt={`${product.name} tējas iepakojums`} /></Link>
+    <Link to={`/produkti/${product.id}`} className="product-image-wrap"><ProductImage product={product} /></Link>
     <div className="product-meta"><div><span className="eyebrow">{product.collection}</span><h3>{product.name}</h3></div><span className="price"><PriceTag item={product} /></span></div>
     <AddButton product={product} />
   </article>;
 }
 
-function ProductGrid({ title = 'VISAS TĒJAS', limit }) {
+function ProductGrid({ title = 'VISAS TĒJAS', collection }) {
   const { products, pricesReady, pricesLoading } = useCart();
-  return <section className="products-section container"><div className="section-heading"><span className="eyebrow">{title}</span><span className="line" /></div>{!pricesReady && !pricesLoading && <PriceUnavailableNotice />}<div className="product-grid">{products.slice(0, limit || products.length).map((product) => <ProductCard product={product} key={product.id} />)}</div></section>;
+  const visibleProducts = collection ? products.filter((product) => product.collection === collection) : products;
+  return <section className="products-section container"><div className="section-heading"><span className="eyebrow">{title}</span><span className="line" /></div>{!pricesReady && !pricesLoading && <PriceUnavailableNotice />}<div className="product-grid">{visibleProducts.map((product) => <ProductCard product={product} key={product.id} />)}</div></section>;
 }
 
 function Home() {
@@ -209,7 +233,6 @@ function Home() {
 }
 
 const collectionSlots = [
-  { number: '02', title: 'JAUNAIS STĀSTS', status: 'DRĪZUMĀ' },
   { number: '03', title: 'VĒL VIENA PASAULE', status: 'NAV ATVĒRTA' },
   { number: '04', title: 'TAVA NĀKAMĀ TĒJA', status: 'NAV ATVĒRTA' },
 ];
@@ -223,10 +246,16 @@ function Collections() {
     </div>
     <section className="collection-grid" aria-label="Tējas kolekcijas">
       <Link className="collection-tile collection-tile-active" to="/kolekcijas/stihijas">
-        <img src={baseProducts[0].image} alt="" />
+        <img src={baseProducts.find((product) => product.collection === 'stihijas').image} alt="" />
         <span className="collection-tile-shade" />
         <span className="collection-tile-top"><span>01 / PIEEJAMA</span><ArrowRight size={18} /></span>
         <span className="collection-tile-bottom"><span className="eyebrow">ČETRI MAISĪJUMI · VIENS LĪDZSVARS</span><strong>STIHIJAS</strong><span className="collection-tile-cta">Atklāt kolekciju <ArrowRight size={15} /></span></span>
+      </Link>
+      <Link className="collection-tile collection-tile-active" to="/kolekcijas/izlases">
+        <img src={assortmentImage} alt="" />
+        <span className="collection-tile-shade" />
+        <span className="collection-tile-top"><span>02 / PIEEJAMA</span><ArrowRight size={18} /></span>
+        <span className="collection-tile-bottom"><span className="eyebrow">DESMIT GADU TĒJAS STĀSTI</span><strong>IZLASES</strong><span className="collection-tile-cta">Atklāt kolekciju <ArrowRight size={15} /></span></span>
       </Link>
       {collectionSlots.map((collection) => <article className="collection-tile collection-tile-locked" key={collection.number} aria-label={`${collection.title}, ${collection.status}`}>
         <span className="collection-tile-top"><span>{collection.number} / BLOĶĒTA</span><Lock size={18} /></span>
@@ -251,16 +280,29 @@ Sirds un Prāts - izzini sevi.
   </main>;
 }
 
+const assortmentIntro = 'Iepazīsti desmit gados tapušu presētu zāļu tēju izlasi un uzmini divu noslēpumaino tēju sastāvu.';
+
+function AssortmentsCollection() {
+  return <main className="page container">
+    <div className="page-intro collection-products-intro">
+      <span className="eyebrow">KOLEKCIJA 02</span>
+      <h1>IZLASES</h1>
+      <p>{assortmentIntro}</p>
+    </div>
+    <ProductGrid title="TĒJU IZLASES" collection="izlases" />
+  </main>;
+}
+
 function ProductDetail() {
   const { id } = useParams(); const { products, pricesReady, pricesLoading } = useCart(); const product = products.find((item) => item.id === id) || products[0]; const [quantity, setQuantity] = useState(1);
-  return <main className="detail-page container"><div className="detail-gallery"><div className="detail-image"><img src={product.image} alt={`${product.name} tējas iepakojums`} /></div>{product.images.slice(1, 3).map((src, i) => <div className={`detail-image detail-image-wide${i === 0 ? ' detail-image-banner' : ''}`} key={src}><img src={src} alt={`${product.name} — attēls ${i + 2}`} loading="lazy" /></div>)}<div className="detail-image-row">{product.images.slice(3, 5).map((src, i) => <div className="detail-image" key={src}><img src={src} alt={`${product.name} — attēls ${i + 4}`} loading="lazy" /></div>)}</div></div><div className="detail-copy"><span className="eyebrow">{product.collection}</span><h1>{product.name}</h1><div className="detail-price"><PriceTag item={product} /></div>{!pricesReady && !pricesLoading && <PriceUnavailableNotice />}
+  return <main className="detail-page container"><div className={`detail-gallery${product.collection === 'izlases' ? ' detail-gallery-landscape' : ''}`}><div className="detail-image"><ProductImage product={product} /></div>{product.images.slice(1, 3).map((src, i) => <div className={`detail-image detail-image-wide${i === 0 ? ' detail-image-banner' : ''}`} key={src}><img src={src} alt={`${product.name} — attēls ${i + 2}`} loading="lazy" /></div>)}<div className="detail-image-row">{product.images.slice(3, 5).map((src, i) => <div className="detail-image" key={src}><img src={src} alt={`${product.name} — attēls ${i + 4}`} loading="lazy" /></div>)}</div></div><div className="detail-copy"><span className="eyebrow">{product.collection}</span><h1>{product.name}</h1><div className="detail-price"><PriceTag item={product} /></div>{!pricesReady && !pricesLoading && <PriceUnavailableNotice />}
     <ProductContents product={product} />
-    <p className="detail-description">{product.description}</p><div className="detail-info"><div><span className="eyebrow">SASTĀVS</span><p>{product.ingredients}</p><p><strong>Pagatavošana:</strong> Vienu tējas pogu ievieto 400 ml kanniņā, pārlej ar 90 °C karstu ūdeni un ļauj ievilkties 5 minūtes.</p></div></div><div className="purchase-row"><div className="quantity"><button onClick={() => setQuantity(Math.max(1, quantity - 1))} aria-label="Samazināt daudzumu"><Minus size={15} /></button><span>{quantity}</span><button onClick={() => setQuantity(quantity + 1)} aria-label="Palielināt daudzumu"><Plus size={15} /></button></div><AddButton product={product} quantity={quantity} /></div></div><div className="related"><div className="section-heading"><span className="eyebrow">VARĒTU PATIKT ARĪ</span><span className="line" /></div><div className="product-grid">{products.filter((item) => item.id !== product.id).map((item) => <ProductCard product={item} key={item.id} />)}</div></div></main>;
+    <p className="detail-description">{product.description}</p><div className="detail-info"><div>{product.ingredients && <><span className="eyebrow">SASTĀVS</span><p>{product.ingredients}</p></>}<p><strong>Pagatavošana:</strong> Vienu tējas pogu ievieto 400 ml kanniņā, pārlej ar 90 °C karstu ūdeni un ļauj ievilkties 5 minūtes.</p></div></div><div className="purchase-row"><div className="quantity"><button onClick={() => setQuantity(Math.max(1, quantity - 1))} aria-label="Samazināt daudzumu"><Minus size={15} /></button><span>{quantity}</span><button onClick={() => setQuantity(quantity + 1)} aria-label="Palielināt daudzumu"><Plus size={15} /></button></div><AddButton product={product} quantity={quantity} /></div></div><div className="related"><div className="section-heading"><span className="eyebrow">VARĒTU PATIKT ARĪ</span><span className="line" /></div><div className="product-grid">{products.filter((item) => item.id !== product.id).map((item) => <ProductCard product={item} key={item.id} />)}</div></div></main>;
 }
 
 function Cart() {
   const { items, subtotal, change, remove, pricesReady, stockOk } = useCart(); const navigate = useNavigate(); const freeShipping = pricesReady && subtotal > 40;
-  return <main className="cart-page container"><div className="page-title"><span className="eyebrow">GROZIŅŠ</span><h1>Tavs groziņš</h1></div>{items.length === 0 ? <div className="empty-state"><p>Tavs groziņš šobrīd ir tukšs.</p><Link className="button button-dark" to="/kolekcijas/stihijas">Apskatīt tējas</Link></div> : <div className="cart-layout"><div className="cart-items">{items.map((item) => <div className="cart-item" key={item.id}><img src={item.image} alt="" /><div className="cart-item-info"><span className="eyebrow">{item.collection}</span><h3>{item.name}</h3><span><PriceTag item={item} /></span>{!item.inStock && <span className="stock-warning">Nav noliktavā — noņem no groziņa, lai turpinātu</span>}<div className="quantity"><button onClick={() => change(item.id, -1)} aria-label="Samazināt daudzumu"><Minus size={14} /></button><span>{item.quantity}</span><button onClick={() => change(item.id, 1)} aria-label="Palielināt daudzumu"><Plus size={14} /></button></div></div><button className="remove-button" onClick={() => remove(item.id)} aria-label={`Noņemt ${item.name}`}><X size={16} /></button></div>)}</div><aside className="summary"><span className="eyebrow">PASŪTĪJUMA KOPSAVILKUMS</span><div><span>Preces</span><span>{pricesReady ? `${subtotal.toFixed(2)} €` : '—'}</span></div><div><span>Piegāde</span><span>{freeShipping ? 'Bezmaksas' : 'Tiks aprēķināta'}</span></div><div className="summary-total"><b>{freeShipping ? 'Kopā' : 'Kopā bez piegādes'}</b><b>{pricesReady ? `${subtotal.toFixed(2)} €` : '—'}</b></div>{!pricesReady && <PriceUnavailableNotice />}<button className="button button-dark full-width" disabled={!pricesReady || !stockOk} onClick={() => navigate('/checkout')}>Noformēt pasūtījumu <ArrowRight size={16} /></button><small>{freeShipping ? 'Bezmaksas piegāde.' : 'Piegādes maksa tiks parādīta noformēšanas laikā.'} Bezmaksas piegāde pasūtījumiem virs 40 €.</small></aside></div>}</main>;
+  return <main className="cart-page container"><div className="page-title"><span className="eyebrow">GROZIŅŠ</span><h1>Tavs groziņš</h1></div>{items.length === 0 ? <div className="empty-state"><p>Tavs groziņš šobrīd ir tukšs.</p><Link className="button button-dark" to="/kolekcijas">Apskatīt tējas</Link></div> : <div className="cart-layout"><div className="cart-items">{items.map((item) => <div className="cart-item" key={item.id}><img src={item.image} alt="" /><div className="cart-item-info"><span className="eyebrow">{item.collection}</span><h3>{item.name}</h3><span><PriceTag item={item} /></span>{!item.inStock && <span className="stock-warning">Nav noliktavā — noņem no groziņa, lai turpinātu</span>}<div className="quantity"><button onClick={() => change(item.id, -1)} aria-label="Samazināt daudzumu"><Minus size={14} /></button><span>{item.quantity}</span><button onClick={() => change(item.id, 1)} aria-label="Palielināt daudzumu"><Plus size={14} /></button></div></div><button className="remove-button" onClick={() => remove(item.id)} aria-label={`Noņemt ${item.name}`}><X size={16} /></button></div>)}</div><aside className="summary"><span className="eyebrow">PASŪTĪJUMA KOPSAVILKUMS</span><div><span>Preces</span><span>{pricesReady ? `${subtotal.toFixed(2)} €` : '—'}</span></div><div><span>Piegāde</span><span>{freeShipping ? 'Bezmaksas' : 'Tiks aprēķināta'}</span></div><div className="summary-total"><b>{freeShipping ? 'Kopā' : 'Kopā bez piegādes'}</b><b>{pricesReady ? `${subtotal.toFixed(2)} €` : '—'}</b></div>{!pricesReady && <PriceUnavailableNotice />}<button className="button button-dark full-width" disabled={!pricesReady || !stockOk} onClick={() => navigate('/checkout')}>Noformēt pasūtījumu <ArrowRight size={16} /></button><small>{freeShipping ? 'Bezmaksas piegāde.' : 'Piegādes maksa tiks parādīta noformēšanas laikā.'} Bezmaksas piegāde pasūtījumiem virs 40 €.</small></aside></div>}</main>;
 }
 
 const merchant = {
@@ -501,7 +543,7 @@ function Checkout() {
       .finally(() => { if (active) setLoadingShippingRate(false); });
     return () => { active = false; };
   }, [deliveryMethod, itemCount, loadingLockers, selectedCountry, selectedLocker, usesLockerPicker]);
-  if (!items.length) return <main className="page container empty-state"><h1>Groziņš ir tukšs</h1><Link className="button button-dark" to="/kolekcijas/stihijas">Apskatīt tējas</Link></main>;
+  if (!items.length) return <main className="page container empty-state"><h1>Groziņš ir tukšs</h1><Link className="button button-dark" to="/kolekcijas">Apskatīt tējas</Link></main>;
   const deliveryOptions = lockers.map((locker) => ({ id: locker.id, label: locker.name || locker.label || locker.address, address: locker.address, city: locker.city, postcode: locker.postcode }));
   const selectedDeliveryLocation = deliveryOptions.find((option) => option.id === selectedLocker);
   const shippingReady = Boolean(selectedCountry && selectedOption && !loadingCountries && !loadingShippingOptions
@@ -744,6 +786,6 @@ function setMeta(selector, value) {
   document.querySelector(selector)?.setAttribute('content', value);
 }
 
-function App() { const location = useLocation(); useEffect(() => { window.scrollTo(0, 0); const pageTitle = location.pathname === '/' ? 'No dabas līdz tavām mājām' : location.pathname === '/kolekcijas' ? 'Kolekcijas' : location.pathname === '/kolekcijas/stihijas' ? 'STIHIJAS' : location.pathname.includes('checkout') ? 'Noformēt pasūtījumu' : location.pathname.includes('noteikumi') ? 'Lietošanas noteikumi' : location.pathname.includes('privatuma-politika') ? 'Privātuma politika' : location.pathname.includes('shipping-setup') ? 'Piegādes iestatīšana' : 'Tējas'; const product = location.pathname.startsWith('/produkti/') ? baseProducts.find((item) => item.id === location.pathname.split('/')[2]) : null; const titleText = product ? product.name : pageTitle; document.title = `CHAI AND CITY — ${titleText}`; const noindex = ['/checkout', '/grozins', '/maksajums', '/shipping-setup'].includes(location.pathname); const descriptions = { '/': defaultDescription, '/kolekcijas': 'Chai and City tējas kolekcijas — dabīgas, rūpīgi sagatavotas tējas no Latvijas.', '/kolekcijas/stihijas': 'STIHIJAS kolekcija — četras dabīgas tējas kompozīcijas: uguns, ūdens, zeme un gaiss.' }; const description = product ? `${product.name} — ${product.description}` : descriptions[location.pathname] || defaultDescription; setMeta('meta[name="description"]', description); setMeta('meta[name="robots"]', noindex ? 'noindex, nofollow' : 'index, follow'); setMeta('meta[property="og:title"]', document.title); setMeta('meta[property="og:description"]', description); if (product) setMeta('meta[property="og:image"]', product.image); }, [location.pathname]); return <><Header /><Routes><Route path="/" element={<Home />} /><Route path="/kolekcijas" element={<Collections />} /><Route path="/kolekcijas/stihijas" element={<ElementsCollection />} /><Route path="/produkti/:id" element={<ProductDetail />} /><Route path="/grozins" element={<Cart />} /><Route path="/checkout" element={<Checkout />} /><Route path="/maksajums" element={<PaymentResult />} /><Route path="/shipping-setup" element={<ShippingSetup />} /><Route path="/noteikumi" element={<LegalPage type="terms" />} /><Route path="/privatuma-politika" element={<LegalPage type="privacy" />} /></Routes><footer className="site-footer"><div><span className="brand">CHAI AND CITY</span><p>{merchant.name} · Reģ. Nr. {merchant.registrationNumber}<br />{merchant.address}<br /><a href={`mailto:${merchant.email}`}>{merchant.email}</a> · <a href={`tel:${merchant.phone.replace(/\s/g, '')}`}>{merchant.phone}</a></p></div><nav className="footer-links" aria-label="Juridiskā informācija"><Link to="/noteikumi">Lietošanas noteikumi</Link><Link to="/privatuma-politika">Privātuma politika</Link></nav><div className="footer-meta"><a className="footer-social" href="https://www.instagram.com/chaiandcity/" target="_blank" rel="noopener noreferrer" aria-label="Instagram"><Instagram size={18} /></a><span>Ražots Latvijā · © 2026</span></div></footer></>; }
+function App() { const location = useLocation(); useEffect(() => { window.scrollTo(0, 0); const pageTitle = location.pathname === '/' ? 'No dabas līdz tavām mājām' : location.pathname === '/kolekcijas' ? 'Kolekcijas' : location.pathname === '/kolekcijas/stihijas' ? 'STIHIJAS' : location.pathname === '/kolekcijas/izlases' ? 'IZLASES' : location.pathname.includes('checkout') ? 'Noformēt pasūtījumu' : location.pathname.includes('noteikumi') ? 'Lietošanas noteikumi' : location.pathname.includes('privatuma-politika') ? 'Privātuma politika' : location.pathname.includes('shipping-setup') ? 'Piegādes iestatīšana' : 'Tējas'; const product = location.pathname.startsWith('/produkti/') ? baseProducts.find((item) => item.id === location.pathname.split('/')[2]) : null; const titleText = product ? product.name : pageTitle; document.title = `CHAI AND CITY — ${titleText}`; const noindex = ['/checkout', '/grozins', '/maksajums', '/shipping-setup'].includes(location.pathname); const descriptions = { '/': defaultDescription, '/kolekcijas': 'Chai and City tējas kolekcijas — dabīgas, rūpīgi sagatavotas tējas no Latvijas.', '/kolekcijas/izlases': assortmentIntro, '/kolekcijas/stihijas': 'STIHIJAS kolekcija — četras dabīgas tējas kompozīcijas: uguns, ūdens, zeme un gaiss.' }; const description = product ? `${product.name} — ${product.description}` : descriptions[location.pathname] || defaultDescription; setMeta('meta[name="description"]', description); setMeta('meta[name="robots"]', noindex ? 'noindex, nofollow' : 'index, follow'); setMeta('meta[property="og:title"]', document.title); setMeta('meta[property="og:description"]', description); if (product) setMeta('meta[property="og:image"]', product.image); }, [location.pathname]); return <><Header /><Routes><Route path="/" element={<Home />} /><Route path="/kolekcijas" element={<Collections />} /><Route path="/kolekcijas/stihijas" element={<ElementsCollection />} /><Route path="/kolekcijas/izlases" element={<AssortmentsCollection />} /><Route path="/produkti/:id" element={<ProductDetail />} /><Route path="/grozins" element={<Cart />} /><Route path="/checkout" element={<Checkout />} /><Route path="/maksajums" element={<PaymentResult />} /><Route path="/shipping-setup" element={<ShippingSetup />} /><Route path="/noteikumi" element={<LegalPage type="terms" />} /><Route path="/privatuma-politika" element={<LegalPage type="privacy" />} /></Routes><footer className="site-footer"><div><span className="brand">CHAI AND CITY</span><p>{merchant.name} · Reģ. Nr. {merchant.registrationNumber}<br />{merchant.address}<br /><a href={`mailto:${merchant.email}`}>{merchant.email}</a> · <a href={`tel:${merchant.phone.replace(/\s/g, '')}`}>{merchant.phone}</a></p></div><nav className="footer-links" aria-label="Juridiskā informācija"><Link to="/noteikumi">Lietošanas noteikumi</Link><Link to="/privatuma-politika">Privātuma politika</Link></nav><div className="footer-meta"><a className="footer-social" href="https://www.instagram.com/chaiandcity/" target="_blank" rel="noopener noreferrer" aria-label="Instagram"><Instagram size={18} /></a><span>Ražots Latvijā · © 2026</span></div></footer></>; }
 
 createRoot(document.getElementById('root')).render(<HashRouter><CartProvider><App /></CartProvider></HashRouter>);

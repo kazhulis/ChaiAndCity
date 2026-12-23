@@ -446,6 +446,23 @@ button {
   box-shadow: var(--shadow);
 }
 
+.product-image-wrap,
+.detail-image {
+  position: relative;
+}
+
+.product-ribbon {
+  position: absolute;
+  top: 14px;
+  left: 0;
+  padding: 7px 22px 7px 14px;
+  background: #853e29;
+  color: var(--card);
+  font: 500 12px/1.4 var(--mono);
+  letter-spacing: 0.06em;
+  clip-path: polygon(0 0, 100% 0, calc(100% - 9px) 50%, 100% 100%, 0 100%);
+}
+
 .product-image-wrap {
   display: block;
   overflow: hidden;
@@ -1540,4 +1557,12 @@ button {
 
 .detail-image-banner {
   aspect-ratio: 16 / 7;
+}
+
+.detail-gallery-landscape .detail-image {
+  aspect-ratio: 3 / 2;
+}
+
+.detail-image-row:empty {
+  display: none;
 }
